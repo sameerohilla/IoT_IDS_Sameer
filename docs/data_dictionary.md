@@ -17,7 +17,7 @@
 | `bytes_in`, `bytes_out` | Directional byte counts from the device perspective |
 | `connection_state` | Source-specific normalized connection outcome |
 | `raw_record_id` | Original row or flow identifier |
-| `collection_mode` | `dataset`, `replay`, `passive`, `authenticated`, or future `active` |
+| `collection_mode` | `dataset`, `replay`, `passive`, `device_log`, `authenticated`, or future `active` |
 | `ground_truth_label` | Evaluation-only `benign`, `attack`, or `unknown` |
 | `ground_truth_attack_type` | Evaluation-only attack category |
 | `raw_json` | Original record retained for traceability |

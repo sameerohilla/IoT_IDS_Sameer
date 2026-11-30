@@ -17,6 +17,7 @@ class Settings:
     classifier_threshold: float = 0.68
     anomaly_threshold: float = 0.72
     incident_window_minutes: int = 5
+    device_rules_path: Path | None = None
 
     def __post_init__(self) -> None:
         root = Path(self.project_root).resolve()
@@ -29,6 +30,9 @@ class Settings:
         object.__setattr__(self, "rules_path", self.rules_path or root / "rules/network_rules.yml")
         object.__setattr__(
             self, "sample_path", self.sample_path or root / "data/samples/iot_network_sample.csv"
+        )
+        object.__setattr__(
+            self, "device_rules_path", self.device_rules_path or root / "rules/device_log_rules.yml"
         )
 
     def ensure_directories(self) -> None:

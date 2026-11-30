@@ -7,7 +7,7 @@ from time import perf_counter
 import pandas as pd
 
 from .config import Settings
-from .connectors import CsvConnector
+from .connectors import DEVICE_LOG_SUFFIXES, CsvConnector, DeviceLogConnector
 from .detection.ml import load_model_bundle, model_alerts, train_model_bundle
 from .detection.rules import RuleEngine
 from .domain import stable_id
@@ -38,24 +38,34 @@ def run_pipeline(
     settings: Settings,
     source_path: str | Path,
     *,
-    source_name: str = "iot-network-csv",
+    source_name: str | None = None,
     collection_mode: str = "replay",
     limit: int | None = None,
     retrain: bool = False,
     reset_analytics: bool = True,
 ) -> PipelineResult:
+    path = Path(source_path)
+    if path.suffix.lower() in DEVICE_LOG_SUFFIXES:
+        if retrain:
+            raise ValueError("Device logs use device rules. Turn off network model retraining.")
+        device_connector = DeviceLogConnector(
+            path, name=path.name if source_name is None else source_name
+        )
+        return _import_device_logs(settings, device_connector, limit=limit)
+
     started = perf_counter()
     settings.ensure_directories()
     database = Database(settings.database_path)
     database.initialize()
 
-    connector = CsvConnector(source_path, name=source_name, collection_mode=collection_mode)
+    source_name = "iot-network-csv" if source_name is None else source_name
+    connector = CsvConnector(path, name=source_name, collection_mode=collection_mode)
     raw = connector.collect_events(limit=limit)
     events = normalize_events(raw, source_name=source_name, collection_mode=collection_mode)
     database.upsert_events(events)
     database.upsert_assets_from_events(events)
     if reset_analytics:
-        database.clear_analytics()
+        database.clear_analytics(preserve_device_logs=True)
 
     rule_engine = RuleEngine.from_yaml(settings.rules_path)
     rule_alerts = rule_engine.evaluate(events)
@@ -123,5 +133,52 @@ def run_pipeline(
         incidents=len(incidents),
         assets=assets,
         model_trained=trained,
+        elapsed_seconds=round(perf_counter() - started, 3),
+    )
+
+
+def _import_device_logs(
+    settings: Settings, connector: DeviceLogConnector, *, limit: int | None
+) -> PipelineResult:
+    started = perf_counter()
+    raw = connector.collect_events(limit=limit)
+    events = normalize_events(
+        raw, source_name=connector.name, collection_mode=connector.collection_mode
+    )
+    events["event_id"] = events["raw_record_id"].map(lambda record_id: stable_id("event", record_id))
+    events = events.drop_duplicates("event_id")
+    engine = RuleEngine.from_yaml(settings.device_rules_path)
+
+    settings.ensure_directories()
+    database = Database(settings.database_path)
+    with database.transaction() as transaction:
+        transaction.initialize()
+        transaction.upsert_events(events, append_only=True)
+        history = transaction.query_df(
+            "SELECT * FROM events WHERE asset_id IN (SELECT unnest(?)) ORDER BY timestamp, event_id",
+            [events["asset_id"].unique().tolist()],
+        )
+        transaction.upsert_assets_from_events(history)
+        device_history = history.loc[history["collection_mode"] == connector.collection_mode]
+        alerts = engine.evaluate(device_history)
+        incidents, links = correlate_incidents(
+            alerts, device_history, window_minutes=settings.incident_window_minutes, device_logs=True
+        )
+        transaction.upsert_alerts(
+            alerts.drop(columns=["rule_score"], errors="ignore"), preserve_status=True
+        )
+        transaction.upsert_incidents(incidents, links, preserve_status=True)
+        assets = int(transaction.scalar("SELECT COUNT(*) FROM assets") or 0)
+
+    return PipelineResult(
+        source_path=str(connector.path.resolve()),
+        raw_events=len(raw),
+        normalized_events=len(events),
+        rule_alerts=len(alerts),
+        model_alerts=0,
+        total_alerts=len(alerts),
+        incidents=len(incidents),
+        assets=assets,
+        model_trained=False,
         elapsed_seconds=round(perf_counter() - started, 3),
     )

@@ -13,6 +13,7 @@ def correlate_incidents(
     events: pd.DataFrame,
     *,
     window_minutes: int = 5,
+    device_logs: bool = False,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     if alerts.empty:
         return pd.DataFrame(), pd.DataFrame()
@@ -21,9 +22,14 @@ def correlate_incidents(
     working = alerts.copy()
     working["timestamp"] = pd.to_datetime(working["timestamp"])
     working = working.sort_values(["asset_id", "timestamp", "alert_id"])
+    group_columns = ["asset_id"]
+    if device_logs:
+        # Fixed windows keep an incident's identity stable when late log records arrive.
+        working["window_start"] = working["timestamp"].dt.floor(f"{window_minutes}min")
+        group_columns.append("window_start")
     clusters: list[pd.DataFrame] = []
 
-    for _, asset_alerts in working.groupby("asset_id", sort=True):
+    for _, asset_alerts in working.groupby(group_columns, sort=True):
         current_indices: list[int] = []
         last_time: pd.Timestamp | None = None
         for index, row in asset_alerts.iterrows():
@@ -44,7 +50,10 @@ def correlate_incidents(
         last_time = cluster["timestamp"].max()
         asset_id = str(cluster.iloc[0]["asset_id"])
         src_ip = str(cluster.iloc[0]["src_ip"])
-        incident_id = stable_id("incident", asset_id, first_time.floor(f"{window_minutes}min"))
+        incident_parts = [asset_id, first_time.floor(f"{window_minutes}min")]
+        if device_logs:
+            incident_parts.append("device_log")
+        incident_id = stable_id("incident", *incident_parts)
         risk = float(cluster["risk_score"].max())
         top = cluster.sort_values(["risk_score", "confidence"], ascending=[False, False]).iloc[0]
         severity = severity_from_risk(risk)

@@ -35,10 +35,14 @@ class RuleEngine:
         working = events.copy()
         working["timestamp"] = pd.to_datetime(working["timestamp"])
         for rule in self.rules:
+            event_type = rule.get("event_type")
+            if event_type and "event_type" not in working:
+                continue
+            matching = working.loc[working["event_type"] == event_type] if event_type else working
             if rule["type"] == "event":
-                alerts.extend(self._event_alerts(working, rule))
+                alerts.extend(self._event_alerts(matching, rule))
             elif rule["type"] == "aggregate":
-                alerts.extend(self._aggregate_alerts(working, rule))
+                alerts.extend(self._aggregate_alerts(matching, rule))
             else:
                 raise ValueError(f"Unsupported rule type: {rule['type']}")
         return pd.DataFrame(alerts)
@@ -96,6 +100,8 @@ class RuleEngine:
                 "window_seconds": window_seconds,
                 "related_event_ids": group["event_id"].tail(25).tolist(),
             }
+            if event_type := rule.get("event_type"):
+                evidence["event_type"] = event_type
             output.append(self._alert_record(representative, rule, observed, evidence))
         return output
 
@@ -112,8 +118,10 @@ class RuleEngine:
         else:
             confidence = SEVERITY_SCORES.get(rule["severity"], 0.5)
         window_key = evidence.get("window_start", "event")
+        # Keep the device alert stable when another record arrives in its window.
+        anchor = evidence["group_value"] if "event_type" in evidence else row.event_id
         return {
-            "alert_id": stable_id("alert", rule["id"], row.event_id, window_key),
+            "alert_id": stable_id("alert", rule["id"], anchor, window_key),
             "event_id": row.event_id,
             "timestamp": row.timestamp,
             "asset_id": row.asset_id,

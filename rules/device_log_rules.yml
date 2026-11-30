@@ -1,0 +1,29 @@
+- id: IOT-DEV-001
+  title: Repeated failed sign-ins
+  description: The device reported multiple failed sign-ins within a five-minute window.
+  type: aggregate
+  event_type: login_failed
+  metric: event_count
+  group_by: asset_id
+  window_seconds: 300
+  operator: greater_than_or_equal
+  threshold: 3
+  severity: high
+
+- id: IOT-DEV-002
+  title: Firmware verification failed
+  description: The device reported that it could not verify a firmware update.
+  type: event
+  metric: event_type
+  operator: equals
+  value: firmware_verification_failed
+  severity: medium
+
+- id: IOT-DEV-003
+  title: Unauthorized configuration attempt
+  description: The device rejected a configuration change because it lacked operator authorization.
+  type: event
+  metric: event_type
+  operator: equals
+  value: configuration_change_denied
+  severity: high

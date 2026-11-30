@@ -23,9 +23,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     demo.add_argument("--no-retrain", action="store_true")
 
-    run = subparsers.add_parser("run", help="Run the pipeline against a CSV or TSV dataset")
+    run = subparsers.add_parser("run", help="Import network CSV/TSV or device JSON Lines logs")
     run.add_argument("input", type=Path)
-    run.add_argument("--source-name", default="iot-network-csv")
+    run.add_argument("--source-name")
     run.add_argument("--limit", type=int)
     run.add_argument("--retrain", action="store_true")
 

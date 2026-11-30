@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import re
 import sys
+from contextlib import nullcontext
 from datetime import datetime
 from html import escape
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 import plotly.express as px
@@ -18,6 +20,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from iot_ai_ids.config import get_settings
+from iot_ai_ids.connectors import DEVICE_LOG_SUFFIXES
 from iot_ai_ids.pipeline import run_pipeline
 from iot_ai_ids.response import recommend_response, simulate_response
 from iot_ai_ids.sample_data import ensure_sample_dataset
@@ -318,23 +321,35 @@ def sidebar() -> str:
             ):
                 run_demo()
 
-            uploaded = st.file_uploader("Import network CSV", type=["csv", "tsv"])
-            retrain = st.checkbox("Retrain models", value=False)
+            uploaded = st.file_uploader(
+                "Import network flows or device logs", type=["csv", "tsv", "jsonl", "ndjson"]
+            )
+            is_device_log = (
+                uploaded is not None and Path(uploaded.name).suffix.lower() in DEVICE_LOG_SUFFIXES
+            )
+            retrain = st.checkbox("Retrain network models", value=False, disabled=is_device_log)
             if uploaded and st.button(
                 "Process imported file", width="stretch", icon=":material/upload_file:"
             ):
                 safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(uploaded.name).name)
-                destination = settings.project_root / "data/raw" / safe_name
-                destination.write_bytes(uploaded.getvalue())
+                raw_dir = settings.project_root / "data/raw"
                 try:
-                    with st.spinner("Normalizing and analyzing imported events..."):
+                    upload_dir = (
+                        TemporaryDirectory(dir=raw_dir) if is_device_log else nullcontext(raw_dir)
+                    )
+                    with upload_dir as directory, st.spinner("Analyzing imported events..."):
+                        destination = Path(directory) / safe_name
+                        destination.write_bytes(uploaded.getvalue())
                         result = run_pipeline(
                             settings,
                             destination,
                             source_name=safe_name,
-                            retrain=retrain,
+                            retrain=retrain and not is_device_log,
                         )
-                    st.success(f"Processed {result.normalized_events:,} events.")
+                    st.success(
+                        f"Processed {result.normalized_events:,} events. "
+                        f"{result.total_alerts:,} alerts and {result.incidents:,} incidents."
+                    )
                 except Exception as exc:  # noqa: BLE001 - UI boundary reports pipeline failures safely.
                     st.error(f"Import failed: {exc}")
 
@@ -632,7 +647,9 @@ def incident_page() -> None:
     )
     related_events = query(
         """
-        SELECT timestamp, device_id, src_ip, src_port, dst_ip, dst_port, protocol,
+        SELECT timestamp, device_id, event_type,
+               json_extract_string(try_cast(raw_json AS JSON), '$.message') AS message,
+               src_ip, src_port, dst_ip, dst_port, protocol,
                service, packets, bytes_in, bytes_out, connection_state,
                ground_truth_label, ground_truth_attack_type
         FROM events
@@ -858,16 +875,21 @@ def events_page() -> None:
         "device_id"
     ].tolist()
     protocols = query("SELECT DISTINCT protocol FROM events ORDER BY protocol")["protocol"].tolist()
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3, c4 = st.columns(4)
     selected_devices = c1.multiselect("Device", devices)
-    selected_protocols = c2.multiselect("Protocol", protocols)
-    label = c3.selectbox("Ground truth", ["all", "benign", "attack", "unknown"])
+    source = c2.selectbox("Source", ["All events", "Device logs", "Network flows"])
+    selected_protocols = c3.multiselect("Protocol", protocols)
+    label = c4.selectbox("Ground truth", ["all", "benign", "attack", "unknown"])
 
     clauses: list[str] = []
     params: list[object] = []
     if selected_devices:
         clauses.append(f"device_id IN ({','.join(['?'] * len(selected_devices))})")
         params.extend(selected_devices)
+    if source == "Device logs":
+        clauses.append("collection_mode = 'device_log'")
+    elif source == "Network flows":
+        clauses.append("collection_mode IS DISTINCT FROM 'device_log'")
     if selected_protocols:
         clauses.append(f"protocol IN ({','.join(['?'] * len(selected_protocols))})")
         params.extend(selected_protocols)
@@ -877,7 +899,9 @@ def events_page() -> None:
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     events = query(
         """
-        SELECT timestamp, event_id, device_id, src_ip, src_port, dst_ip, dst_port,
+        SELECT timestamp, device_id, event_type,
+               json_extract_string(try_cast(raw_json AS JSON), '$.message') AS message,
+               event_id, src_ip, src_port, dst_ip, dst_port,
                protocol, service, duration, packets, bytes_in, bytes_out,
                connection_state, collection_mode, ground_truth_label,
                ground_truth_attack_type

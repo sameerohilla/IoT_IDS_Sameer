@@ -41,4 +41,3 @@ Status: implemented foundation.
 - Require analyst confirmation.
 - Execute only allowlisted, reversible controls through supported interfaces.
 - Verify resulting device/network state and preserve a full audit record.
-
